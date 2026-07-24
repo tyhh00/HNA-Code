@@ -221,12 +221,15 @@ function accountOf(dir) {
   } catch (_) { return { email: null, org: null, uuid: null }; }
 }
 // Profiles found by convention: ~/.claude plus any ~/.claude-* that has a transcript store or its
-// own config. An explicit CLAUDE_CONFIG_DIR (tests, or a user pinning one profile) wins outright
-// and suppresses the scan, so an isolated environment stays isolated.
+// own config. An ambient CLAUDE_CONFIG_DIR (the profile the app itself was launched under, e.g.
+// exported in the user's shell) is listed FIRST — it stays the default — but it must NOT suppress
+// the scan: short-circuiting to the launch profile collapsed every resume list, the source-of-truth
+// resolution and account switching down to a single account for anyone whose shell pins one sub.
+// A profile you don't want can be hidden in Settings instead.
 function discoverClaudeDirs() {
-  if (process.env.CLAUDE_CONFIG_DIR) return [process.env.CLAUDE_CONFIG_DIR];
-  const home = os.homedir();
   const out = [];
+  if (process.env.CLAUDE_CONFIG_DIR) out.push(process.env.CLAUDE_CONFIG_DIR);
+  const home = os.homedir();
   if (isDirectory(defaultClaudeDir())) out.push(defaultClaudeDir());
   try {
     for (const name of fs.readdirSync(home)) {
@@ -240,7 +243,7 @@ function discoverClaudeDirs() {
 }
 // Auto-discovered profiles + any the user added by hand, each with its bound account and colour.
 function claudeDirRegistry() {
-  const manual = process.env.CLAUDE_CONFIG_DIR ? [] : (settings.extraClaudeDirs || []);
+  const manual = settings.extraClaudeDirs || [];
   const meta = settings.claudeDirMeta || {};
   const seen = new Set();
   const out = [];
@@ -377,15 +380,50 @@ function sessionsInDir(dir, fallbackCwd, exclude = new Set()) {
 function tagged(s, p) {
   return { ...s, configDir: p.dir, profileLabel: p.label, profileColor: p.color, account: p.account };
 }
+// ---- port history: the journey of a session across accounts --------------------------------
+// Mtimes can only say who owns a session NOW; the personal -> work -> personal order is gone the
+// moment a hop is overwritten by the next. So each successful port records {from, to, at} here —
+// in HNA-Code's own data dir, never inside Claude's store. History starts at the first recorded hop.
+let portHistory = null;
+function portHistoryFile() { return path.join(app.getPath('userData'), 'port-history.json'); }
+function loadPortHistory() {
+  if (!portHistory) {
+    try { portHistory = JSON.parse(fs.readFileSync(portHistoryFile(), 'utf8')) || {}; } catch (_) { portHistory = {}; }
+  }
+  return portHistory;
+}
+function recordPortHop(sessionId, fromDir, toDir) {
+  if (!sessionId || !toDir || (fromDir && normFolder(fromDir) === normFolder(toDir))) return;
+  const h = loadPortHistory();
+  const list = h[sessionId] || (h[sessionId] = []);
+  list.push({ from: fromDir || null, to: toDir, at: Date.now() });
+  if (list.length > 20) h[sessionId] = list.slice(-20); // a session that hops a lot only needs its recent story
+  writeJsonAtomic(portHistoryFile(), h);
+}
+function hopsFor(sessionId) {
+  const list = sessionId ? loadPortHistory()[sessionId] : null;
+  return list && list.length ? list : null;
+}
 // Collapse the same sessionId seen in several profiles down to its source of truth (newest wins).
 // Without this a session that's been switched between accounts would be listed once per profile.
+// The winner keeps the trail: `copies` = the older copies left behind in other profiles (so the UI
+// can say "also in .claude"), `hops` = the recorded account-to-account journey.
 function dedupeToSoT(rows) {
-  const best = new Map();
+  const groups = new Map();
   for (const s of rows) {
-    const prev = best.get(s.sessionId);
-    if (!prev || s.mtime > prev.mtime) best.set(s.sessionId, s);
+    const g = groups.get(s.sessionId);
+    if (g) g.push(s); else groups.set(s.sessionId, [s]);
   }
-  return [...best.values()].sort((a, b) => b.mtime - a.mtime);
+  const out = [];
+  for (const g of groups.values()) {
+    g.sort((a, b) => b.mtime - a.mtime);
+    const best = { ...g[0] };
+    if (g.length > 1) best.copies = g.slice(1).map((s) => ({ label: s.profileLabel, dir: s.configDir, mtime: s.mtime }));
+    const hops = hopsFor(best.sessionId);
+    if (hops) best.hops = hops;
+    out.push(best);
+  }
+  return out.sort((a, b) => b.mtime - a.mtime);
 }
 // Sessions that live under `folder`, across every profile.
 function scanWorkspaceSessions(folder, exclude = new Set()) {
@@ -987,6 +1025,7 @@ app.whenReady().then(async () => {
       profile: p ? { dir: p.dir, label: p.label, color: p.color, account: p.account } : null,
       sotDir: sot ? sot.dir : null,
       sotLabel: sot ? sot.profile.label : null,
+      hops: hopsFor(c.sessionId),
     };
   });
   ipcMain.on('window:setDefaultProfile', (e, dir) => {
@@ -1044,6 +1083,8 @@ app.whenReady().then(async () => {
       }
       c.cwd = realCwd;
       resumeId = c.sessionId;
+      // The conversation genuinely moved accounts: remember the hop so the journey can be shown.
+      recordPortHop(c.sessionId, sot.dir, targetDir);
     } else {
       // Nothing to carry over, or the user asked for a clean start: drop the old session id so the
       // cell comes up as a new conversation and a later restart doesn't try to resume an id the

@@ -502,6 +502,7 @@ async function refreshPaneProfile(pane) {
   el.classList.toggle('drift', !!drift);
   const email = (p.account && p.account.email) || 'not signed in';
   el.title = `Claude account: ${email}\nProfile: ${p.label}\n${p.dir}` +
+    (info.hops ? `\nJourney: ${journeyText(info.hops)}` : '') +
     (drift ? `\n\n⚠ Newest transcript is in "${info.sotLabel}" — switching there will pick it up.` : '') +
     '\n\nClick to run this session as another account.';
 }
@@ -1141,6 +1142,16 @@ function askOverflow(nHere, nOver) {
 
 let importScan = null; // { folder, sessions:[{sessionId,title,mtime}] }
 let importOpenIds = new Set(); // sessions already live in this window -> marked + unselectable
+// "personal → work → personal" from recorded port hops, using current profile labels.
+function journeyText(hops) {
+  if (!hops || !hops.length) return '';
+  const lbl = (d) => {
+    if (!d) return '?';
+    const p = profiles.find((x) => normLower(x.dir) === normLower(d));
+    return p ? p.label : bn(d);
+  };
+  return [lbl(hops[0].from), ...hops.map((h) => lbl(h.to))].join(' → ');
+}
 function fmtDate(ms) {
   if (!ms) return '';
   try { return new Date(ms).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); }
@@ -1166,15 +1177,28 @@ function renderImportList() {
     updateImportCount();
     return;
   }
+  const multiAcct = profiles.length > 1;
   listEl.innerHTML = importScan.sessions.map((s) => {
     // A session that's already open in this window can't be re-imported — show it, marked, so the
     // user can tell which of the list is new.
     const open = importOpenIds.has(s.sessionId);
+    // With several accounts, every row says which profile owns the newest copy; a session that was
+    // switched between accounts also lists where its older copies still live, and its tooltip
+    // carries the recorded journey (personal → work → …).
+    let acct = '';
+    if (multiAcct && s.profileLabel) {
+      const p = profiles.find((x) => normLower(x.dir) === normLower(s.configDir || '')) || { dir: s.configDir, color: s.profileColor };
+      const email = (s.account && s.account.email) || 'not signed in';
+      const tip = `Owned by ${s.profileLabel} (${email})` + (s.hops ? `\nJourney: ${journeyText(s.hops)}` : '');
+      acct = `<span class="imp-acct" style="--acct:${escapeHtml(profileColor(p))}" title="${escapeHtml(tip)}">${escapeHtml(s.profileLabel)}</span>`;
+    }
+    const also = multiAcct && s.copies && s.copies.length
+      ? ` · also in ${escapeHtml(s.copies.map((c) => c.label).join(', '))}` : '';
     return `<label class="imp-row${open ? ' imp-open' : ''}">` +
       `<input type="checkbox" data-sid="${escapeHtml(s.sessionId)}" data-mtime="${s.mtime || 0}" ${open ? 'disabled' : 'checked'} />` +
       `<span class="imp-body"><span class="imp-title">${escapeHtml(s.title)}` +
-      `${open ? '<span class="imp-here">in this window</span>' : ''}</span>` +
-      `<span class="imp-date">${fmtDate(s.mtime)}</span></span></label>`;
+      `${acct}${open ? '<span class="imp-here">in this window</span>' : ''}</span>` +
+      `<span class="imp-date">${fmtDate(s.mtime)}${also}</span></span></label>`;
   }).join('');
   listEl.querySelectorAll('input').forEach((c) => c.addEventListener('change', updateImportCount));
   updateImportCount();
