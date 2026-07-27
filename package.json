@@ -1,6 +1,6 @@
 {
   "name": "hna-code",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "HNA-Code (Humans and Agents Code): run many Claude Code sessions in a configurable grid, glow when a session is waiting on you, resume the whole board after a restart.",
   "main": "src/main/main.js",
   "author": "tyhh00",
@@ -51,6 +51,7 @@
     "appId": "com.tyhh00.hna-code",
     "productName": "HNA-Code",
     "asar": false,
+    "afterPack": "build/mac-adhoc-sign.js",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -81,8 +82,14 @@
     },
     "mac": {
       "target": [
-        "dmg",
-        "zip"
+        {
+          "target": "dmg",
+          "arch": "arm64"
+        },
+        {
+          "target": "zip",
+          "arch": "arm64"
+        }
       ],
       "icon": "build/icon.png",
       "category": "public.app-category.developer-tools",

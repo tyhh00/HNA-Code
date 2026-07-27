@@ -2,7 +2,7 @@
 
 <p align="center"><b>Humans and Agents Code.</b> Run many <a href="https://claude.ai/code">Claude Code</a> sessions at once in a live grid — each cell glows the moment its agent needs you, across multiple accounts, and the whole board resumes after a restart.</p>
 
-> 🔥 **v0.4.0 — Images in cells + per-cell reload.** Drag or paste images straight into any cell like a real terminal, restart a cell's claude in place with the new ⟳ button (picks up new MCP servers, keeps the conversation), and bulk-resume now adds sessions without clobbering what's open. [Download](https://github.com/tyhh00/HNA-Code/releases/tag/v0.4.0) · [Release notes](https://github.com/tyhh00/HNA-Code/releases/tag/v0.4.0)
+> 🔥 **v0.5.0 — A macOS build that actually opens.** The `.dmg` is now ad-hoc signed, so it launches after you clear quarantine instead of dying with a "damaged" error. Plus: sessions from *all* your Claude accounts show up in resume, each tagged with the account that owns it and the swap journey it took. [Download](https://github.com/tyhh00/HNA-Code/releases/tag/v0.5.0) · [Release notes](https://github.com/tyhh00/HNA-Code/releases/tag/v0.5.0)
 >
 > 🧭 **Built for Claude Code today, designed for more.** The vision is to make agentic coding — Claude Code, Codex, any harness — dramatically more productive by giving you one place to command a whole fleet of agents. Claude Code is the first fully supported harness.
 
@@ -85,9 +85,9 @@ It's not a headless orchestrator that runs agents *for* you — it's the command
 
 ### Download
 
-Grab a build from the [Releases](https://github.com/tyhh00/HNA-Code/releases) page — macOS `.dmg`, Windows `.exe`, Linux `.AppImage`. Builds are **unsigned** (this is a free, open-source project), so the OS warns on first launch:
+Grab a build from the [Releases](https://github.com/tyhh00/HNA-Code/releases) page — macOS `.dmg` (Apple Silicon), Windows `.exe`, Linux `.AppImage`. Builds aren't notarized (this is a free, open-source project), so the OS warns on first launch:
 
-- **macOS:** right-click the app → **Open** (once), or run `xattr -dr com.apple.quarantine /Applications/HNA-Code.app`.
+- **macOS:** drag to Applications, then run `xattr -dr com.apple.quarantine /Applications/HNA-Code.app` and open it (or right-click → **Open**). The app is ad-hoc signed, so this clears the warning — no "damaged" error. *Intel Macs: not yet — run from source below for now.*
 - **Windows:** SmartScreen → **More info** → **Run anyway**.
 
 You'll also need [Claude Code](https://claude.ai/code) installed and on your `PATH` (`claude`).

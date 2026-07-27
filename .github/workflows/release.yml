@@ -1,8 +1,10 @@
 name: Release
 
-# Build unsigned installers for macOS, Windows and Linux and attach them to a GitHub Release.
-# Free: no code-signing certificate, no app store. Push a version tag (e.g. v0.1.0) to trigger,
-# or run manually from the Actions tab.
+# Build installers for macOS, Windows and Linux and attach them to a GitHub Release.
+# Free: no paid code-signing certificate, no app store. The macOS app is AD-HOC signed by an
+# electron-builder afterPack hook (build/mac-adhoc-sign.js) so the kernel will launch it — without
+# that a certless build ships a broken half-signature macOS rejects as "damaged". Push a version tag
+# (e.g. v0.1.0) to trigger, or run manually from the Actions tab.
 on:
   push:
     tags: ['v*']
@@ -26,10 +28,10 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Build (unsigned)
+      - name: Build (ad-hoc signed on macOS, unsigned elsewhere)
         run: npx --no-install electron-builder --publish never
         env:
-          # Do not attempt to sign; we ship unsigned so no paid certificate is needed.
+          # Don't hunt for a paid Developer ID cert; the afterPack hook ad-hoc signs macOS instead.
           CSC_IDENTITY_AUTO_DISCOVERY: false
       - name: Upload to GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
