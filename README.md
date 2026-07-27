@@ -85,12 +85,20 @@ It's not a headless orchestrator that runs agents *for* you — it's the command
 
 ### Download
 
-Grab a build from the [Releases](https://github.com/tyhh00/HNA-Code/releases) page — macOS `.dmg` (Apple Silicon), Windows `.exe`, Linux `.AppImage`. Builds aren't notarized (this is a free, open-source project), so the OS warns on first launch:
-
-- **macOS:** drag to Applications, then run `xattr -dr com.apple.quarantine /Applications/HNA-Code.app` and open it (or right-click → **Open**). The app is ad-hoc signed, so this clears the warning — no "damaged" error. *Intel Macs: not yet — run from source below for now.*
-- **Windows:** SmartScreen → **More info** → **Run anyway**.
+Grab a build from the [Releases](https://github.com/tyhh00/HNA-Code/releases) page: macOS `.dmg` (Apple Silicon), Windows `.exe`, Linux `.AppImage`.
 
 You'll also need [Claude Code](https://claude.ai/code) installed and on your `PATH` (`claude`).
+
+> **If a download won't run, or you'd rather not touch the OS warnings below, skip them and [run from source](#run-from-source): `npm install && npm start`.** It's the same app.
+
+The builds aren't notarized (this is a free, open-source project with no paid signing certificate), so your OS warns on first launch:
+
+- **macOS (Apple Silicon).** The app is ad-hoc signed but not notarized, so macOS quarantines it on download. Drag it to Applications, then clear the quarantine flag and open it:
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/HNA-Code.app
+  ```
+  That command only removes the "downloaded from the internet" tag Apple adds; it doesn't modify the app. Not comfortable running it? [Run from source](#run-from-source) instead. Intel Macs aren't covered by the DMG yet, so run from source there too.
+- **Windows.** SmartScreen may flag the unsigned `.exe`: click **More info**, then **Run anyway**. Prefer not to? [Run from source](#run-from-source).
 
 ### Run from source
 
@@ -99,7 +107,7 @@ npm install
 npm start
 ```
 
-Glow and resume work out of the box — the app installs its Claude Code hooks on startup and learns each session id as it starts.
+Works on any platform (Apple Silicon or Intel Mac, Windows, Linux) with no OS warnings, since you're building it yourself. Glow and resume work out of the box: the app installs its Claude Code hooks on startup and learns each session id as it starts.
 
 ## Features
 
