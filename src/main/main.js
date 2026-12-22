@@ -10,6 +10,8 @@ const fs = require('fs');
 const { startSignalServer } = require('./signal-server');
 const hooks = require('./hooks');
 const platform = require('./platform');
+const agents = require('./agents');
+const limits = require('./limits');
 
 const HOOK_SCRIPT = platform.hookScriptPath(path.join(__dirname, '..', 'hooks'));
 const ICON = path.join(__dirname, '..', '..', 'build', 'icon.png');
@@ -41,6 +43,8 @@ let settings = {
   portOnSwitch: null,      // account switch: 'port' | 'fresh' | null (null = ask each time)
   extraClaudeDirs: [],     // Claude config dirs added by hand (beyond the ~/.claude* auto-scan)
   claudeDirMeta: {},       // normalized dir -> { label, color } for the multi-account UI
+  agents: [],              // user-defined agents: [{ label, command }] (see agents.js for built-ins)
+  limits: { ...limits.DEFAULTS }, // per-cell / total resource caps (Linux; see limits.js)
 };
 function settingsFile() { return path.join(app.getPath('userData'), 'settings.json'); }
 function loadSettings() {
@@ -505,6 +509,7 @@ function firstPrompt(sessionId, cwd) {
 
 function createWindow(state) {
   const win = new BrowserWindow({
+    hnaId: state.windowId, // ignored by Electron; the headless server uses it as the board's URL
     width: 1280, height: 820, backgroundColor: '#1b1c1e',
     title: `${state.title} - HNA-Code`,
     icon: ICON,
@@ -660,15 +665,45 @@ function newWindowForFolder(folder) {
   return createWindow(st);
 }
 
+// The agent a cell was given, or null for the default launch command.
+function agentOf(rec, index) { return agents.findAgent((rec.state.cells[index] || {}).agent, settings); }
+function isClaudeCell(rec, index) { return agents.isClaude(agentOf(rec, index)); }
+// Importing or moving a Claude conversation needs a Claude cell: drop a different agent's binding.
+function ensureClaudeCell(rec, index) { if (!isClaudeCell(rec, index)) delete cellRec(rec, index).agent; }
+
+// Which agents' binaries exist, asked once per call through a login shell (same PATH as the cells).
+function installedAgents(list) {
+  return new Promise((resolve) => {
+    const bins = [...new Set(list.map((a) => agents.firstWord(a.command)).filter((b) => /^[\w./~+-]+$/.test(b)))];
+    if (platform.isWin || !bins.length) { resolve(null); return; } // null = unknown, offer everything
+    const script = bins.map((b) => `command -v ${b} >/dev/null 2>&1 && echo "HNA:${b}"`).join('; ');
+    require('child_process').execFile(platform.loginShell(), ['-lic', script], { timeout: 8000 }, (_err, out) => {
+      const found = new Set(String(out || '').split('\n').map((l) => /HNA:(.+)$/.exec(l.trim())).filter(Boolean).map((m) => m[1]));
+      resolve(found);
+    });
+  });
+}
+
 function spawnCell(windowId, index, opts = {}) {
   const rec = windows.get(windowId);
   if (!rec) return;
   const gid = `${windowId}#${index}`;
   let cwd = opts.cwd || folderOf(rec); // fresh cells start in this window's own folder
   try { if (!fs.existsSync(cwd)) cwd = defaultCwd(); } catch (_) { cwd = defaultCwd(); }
-  const base = absolutizeLaunch(launchBase());
+  const agent = agentOf(rec, index);
+  const base = absolutizeLaunch(agent ? agent.command : launchBase());
   const line = opts.resumeId && base ? `${base} --resume ${opts.resumeId}` : base;
-  const { file, args } = platform.cellCommand(line);
+  let command = platform.cellCommand(line);
+  const lim = limits.effective(settings);
+  if (lim.enabled) {
+    if (!limits.isSupported()) {
+      sendTo(rec, 'pty:data', index, '\r\n\x1b[31mNot started: resource limits are on, but systemd-run --user does not work here.\r\n' +
+        'Fix the systemd user session, or turn limits off in Settings.\x1b[0m\r\n');
+      return;
+    }
+    command = limits.wrap(command, lim);
+  }
+  const { file, args } = command;
 
   // A cell bound to a Claude profile launches under that profile's CLAUDE_CONFIG_DIR, which is what
   // makes it run as that account. Unbound cells inherit the ambient env exactly as before.
@@ -691,7 +726,7 @@ function spawnCell(windowId, index, opts = {}) {
   const prof = opts.configDir ? profileFor(opts.configDir) : null;
   sendTo(rec, 'cell:launched', index, {
     line, cwd, resumeId: opts.resumeId || null,
-    configDir: opts.configDir || null,
+    configDir: opts.configDir || null, agent: agent ? agent.id : null,
     profile: prof ? { dir: prof.dir, label: prof.label, color: prof.color, account: prof.account } : null,
   });
   return proc;
@@ -771,6 +806,21 @@ function samplePerf() {
     }
   });
 }
+// ---- resource limits (Linux, opt-in) ---------------------------------------
+let limitsTimer = null;
+let appliedPool = '';
+async function sendLimits() {
+  const lim = limits.effective(settings);
+  const pool = await limits.poolStatus(lim);
+  for (const rec of windows.values()) sendTo(rec, 'limits', { ...lim, pool });
+}
+function applyLimits() {
+  const lim = limits.effective(settings);
+  const key = JSON.stringify(lim);
+  if (key !== appliedPool) { appliedPool = key; limits.applyPool(lim); sendLimits(); }
+  if (lim.enabled && !limitsTimer) limitsTimer = setInterval(sendLimits, 4000);
+  else if (!lim.enabled && limitsTimer) { clearInterval(limitsTimer); limitsTimer = null; }
+}
 function applyPerfSetting() {
   if (settings.perfView && !perfTimer) { samplePerf(); perfTimer = setInterval(samplePerf, 2500); }
   else if (!settings.perfView && perfTimer) { clearInterval(perfTimer); perfTimer = null; }
@@ -798,6 +848,7 @@ app.whenReady().then(async () => {
   if (settings.autoHooks !== false) { try { installHooksEverywhere(); } catch (_) {} }
   await initSignal();
   applyPerfSetting();
+  applyLimits();
 
   ipcMain.handle('state:get', (e) => {
     const rec = recFromEvent(e);
@@ -822,9 +873,14 @@ app.whenReady().then(async () => {
   ipcMain.handle('hooks:install', () => installHooksEverywhere());
   ipcMain.handle('hooks:uninstall', () => uninstallHooksEverywhere());
 
-  ipcMain.on('cell:ready', (e, index, cols, rows) => {
+  ipcMain.on('cell:ready', (e, index, cols, rows, agentId) => {
     const rec = recFromEvent(e); if (!rec) return;
     if (sessions.has(`${rec.state.windowId}#${index}`)) return;
+    if (agentId && agents.findAgent(agentId, settings)) { cellRec(rec, index).agent = agentId; scheduleWindowSave(rec); }
+    if (!isClaudeCell(rec, index)) { // nothing to resume and no Claude account to bind
+      spawnCell(rec.state.windowId, index, { cols, rows, cwd: (rec.state.cells[index] || {}).cwd });
+      return;
+    }
     const saved = rec.state.cells[index] || {};
     // A cell remembers the Claude profile it was bound to (falling back to the window's default), so
     // reopening a window relaunches every cell under the same account it was running as before.
@@ -877,7 +933,7 @@ app.whenReady().then(async () => {
   ipcMain.on('glow:changed', (e, index, g) => { const rec = recFromEvent(e); if (rec) { cellRec(rec, index).glow = g; scheduleWindowSave(rec); } });
   ipcMain.on('layout:changed', (e, rows, cols) => { const rec = recFromEvent(e); if (rec) { rec.state.layout = { rows, cols }; scheduleWindowSave(rec); } });
   ipcMain.on('panes:changed', (e, panesArr, seq) => { const rec = recFromEvent(e); if (rec) { rec.state.panes = panesArr; rec.state.seq = seq; scheduleWindowSave(rec); } });
-  ipcMain.on('settings:changed', (_e, s) => { settings = { ...settings, ...s }; saveSettings(); applyPerfSetting(); });
+  ipcMain.on('settings:changed', (_e, s) => { settings = { ...settings, ...s }; saveSettings(); applyPerfSetting(); applyLimits(); });
 
   // sounds (global)
   ipcMain.handle('dialog:pickSound', async (e) => {
@@ -948,6 +1004,7 @@ app.whenReady().then(async () => {
     const rec = recFromEvent(e); if (!rec) return false;
     const gid = `${rec.state.windowId}#${index}`;
     const p = sessions.get(gid); if (p) { try { p.kill(); } catch (_) {} sessions.delete(gid); }
+    ensureClaudeCell(rec, index);
     const c = cellRec(rec, index); c.sessionId = sessionId; c.cwd = cwd || folderOf(rec);
     // Resume under whichever profile actually holds this transcript, so an imported session keeps
     // running as the account that owns it rather than the ambient default.
@@ -965,7 +1022,13 @@ app.whenReady().then(async () => {
     const rec = recFromEvent(e); if (!rec) return false;
     const gid = `${rec.state.windowId}#${index}`;
     const p = sessions.get(gid); if (p) { try { p.kill(); } catch (_) {} sessions.delete(gid); }
+    respawnCell(rec, index, cols, rows);
+    return true;
+  });
+  // Kill-and-respawn's second half, shared by reload and agent switching.
+  function respawnCell(rec, index, cols, rows) {
     const saved = rec.state.cells[index] || {};
+    if (!isClaudeCell(rec, index)) { spawnCell(rec.state.windowId, index, { cols, rows, cwd: saved.cwd }); return; }
     let bound = saved.configDir || rec.state.defaultConfigDir || null;
     if (bound && !isDirectory(bound)) bound = null;
     const info = resumeInfo(saved.sessionId, saved.cwd, bound || undefined);
@@ -974,8 +1037,36 @@ app.whenReady().then(async () => {
     const multi = claudeDirRegistry().length > 1;
     const configDir = bound || (multi && info.ok ? info.configDir : null);
     spawnCell(rec.state.windowId, index, { cols, rows, cwd, resumeId, configDir: configDir || undefined });
+  }
+  // ---- agents: which CLI / model a cell runs --------------------------------
+  ipcMain.handle('agents:list', async () => {
+    const list = agents.listAgents(settings);
+    const found = await installedAgents(list);
+    return list.map((a) => {
+      const bin = agents.firstWord(a.command);
+      return { ...a, installed: !bin || !found || found.has(bin) };
+    });
+  });
+  ipcMain.handle('cell:agent', (e, index) => {
+    const rec = recFromEvent(e); if (!rec) return null;
+    const a = agentOf(rec, index);
+    return a ? { id: a.id, label: a.label, color: a.color, family: a.family } : null;
+  });
+  // Relaunch a cell as another agent. Between Claude models the conversation is resumed; any other
+  // switch starts fresh (Claude's transcript stays in its own store and can be imported again).
+  ipcMain.handle('cell:setAgent', (e, index, agentId, cols, rows) => {
+    const rec = recFromEvent(e); if (!rec) return false;
+    if (!agents.findAgent(agentId, settings)) return false;
+    const c = cellRec(rec, index);
+    c.agent = agentId;
+    if (!isClaudeCell(rec, index)) delete c.sessionId;
+    scheduleWindowSave(rec);
+    const gid = `${rec.state.windowId}#${index}`;
+    const p = sessions.get(gid); if (p) { try { p.kill(); } catch (_) {} sessions.delete(gid); }
+    respawnCell(rec, index, cols, rows);
     return true;
   });
+  ipcMain.handle('limits:get', () => ({ ...limits.effective(settings), supported: limits.isSupported() }));
   // ---- multi-account: Claude profiles --------------------------------------
   ipcMain.handle('profiles:list', () => claudeDirRegistry().map((p) => ({
     dir: p.dir, label: p.label, color: p.color, account: p.account, isDefault: p.isDefault,
@@ -1016,6 +1107,7 @@ app.whenReady().then(async () => {
   // What a cell is bound to, and where its transcript actually lives right now.
   ipcMain.handle('cell:profile', (e, index) => {
     const rec = recFromEvent(e); if (!rec) return null;
+    if (!isClaudeCell(rec, index)) return null; // other agents don't run under a Claude account
     const c = rec.state.cells[index] || {};
     const bound = c.configDir || rec.state.defaultConfigDir || null;
     const sot = c.sessionId ? resolveSessionSoT(c.sessionId, c.cwd) : null;
@@ -1052,6 +1144,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('cell:switchProfile', (e, index, targetDir, cols, rows, opts = {}) => {
     const rec = recFromEvent(e); if (!rec) return { ok: false, error: 'no window' };
     if (!isDirectory(targetDir)) return { ok: false, error: 'that Claude directory no longer exists' };
+    ensureClaudeCell(rec, index);
     const c = cellRec(rec, index);
     // Portability must use the SAME test as cell:portable — a transcript merely EXISTING is not
     // enough, it needs a real user turn to be resumable. Deciding on file existence alone would

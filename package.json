@@ -33,12 +33,17 @@
     "test:launch-resolve": "node test/launch-resolve.mjs",
     "test:reload": "node test/reload.mjs",
     "test:import-additive": "node test/import-additive.mjs",
-    "test:ownership": "node test/ownership.mjs"
+    "test:ownership": "node test/ownership.mjs",
+    "serve": "node bin/hna-code-server.js",
+    "test:server": "node test/server-limits.mjs && node test/server.mjs"
   },
   "dependencies": {
     "@lydell/node-pty": "^1.1.0",
     "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0"
+    "@xterm/addon-serialize": "^0.14.0",
+    "@xterm/headless": "^6.0.0",
+    "@xterm/xterm": "^6.0.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
@@ -106,5 +111,8 @@
       "category": "Development",
       "artifactName": "HNA-Code-${version}.AppImage"
     }
+  },
+  "bin": {
+    "hna-code-server": "bin/hna-code-server.js"
   }
 }
