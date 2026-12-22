@@ -80,6 +80,8 @@ const settings = {
   theme: 'graphite',
   overflowChoice: null, // 'windows' | 'tabs' | null (null = ask each time)
   portOnSwitch: null,   // 'port' | 'fresh' | null (null = ask each time)
+  agents: [],           // user-defined agents [{ label, command }]
+  limits: {},           // resource caps, see main/limits.js
 };
 const THEMES = [
   { key: 'graphite', label: 'Graphite', accent: '#4c8dff', bg: '#1b1c1e' },
@@ -147,11 +149,15 @@ function createSession(sid, saved = {}) {
     pendingGlow: saved.glow && saved.glow !== 'none' ? saved.glow : null,
     // "real" = actually resumed a conversation or has produced a turn; only these show in the sidebar.
     real: !!saved.sessionId,
+    agent: saved.agent || null, // which CLI/model this cell runs; null = the default launch command
   };
   terms.set(sid, rec);
   window.__cellTerms[sid] = term;
 
   term.onData((d) => window.grid.sendInput(sid, d));   // forward all bytes (incl. auto-replies)
+  // Claude reports through hooks. Every other CLI can still ask for attention the way terminals
+  // always have: by ringing the bell.
+  term.onBell(() => bellRang(sid));
   term.onKey(() => { clearGlow(sid); markReal(sid); }); // real keypress -> engaged + a real session
   // Ctrl+V pastes the clipboard; Ctrl+C copies the selection (falling through to SIGINT otherwise).
   // On macOS the native Edit menu (Cmd+V/C) handles this, so we don't double-handle it there.
@@ -161,6 +167,8 @@ function createSession(sid, saved = {}) {
       const k = (e.key || '').toLowerCase();
       // No text to paste (e.g. an image is on the clipboard): fall through so the raw ^V reaches
       // claude, which reads the image off the system clipboard itself — exactly like a plain terminal.
+      // In a browser, step aside: the paste event that follows carries the clipboard.
+      if (k === 'v' && window.grid.web) return false;
       if (k === 'v' && !e.shiftKey) { const t = window.grid.clipboardRead(); if (t) { term.paste(t); return false; } return true; }
       if (k === 'c' && term.hasSelection()) { window.grid.clipboardWrite(term.getSelection()); return false; }
       return true;
@@ -170,6 +178,13 @@ function createSession(sid, saved = {}) {
   // clipboard holds an image and no text, swallow the DOM paste and send the raw ^V instead — the
   // same byte a real terminal sends — so claude reads the image off the clipboard itself.
   wrap.addEventListener('paste', (e) => {
+    if (window.grid.web) {
+      const data = e.clipboardData;
+      if (!data || data.getData('text/plain') || !data.files.length) return; // text: xterm pastes it
+      e.preventDefault(); e.stopPropagation();
+      uploadInto(sid, data.files);
+      return;
+    }
     if (!window.grid.clipboardRead() && window.grid.clipboardHasImage()) {
       e.preventDefault(); e.stopPropagation();
       window.grid.sendInput(sid, '\x16');
@@ -180,6 +195,7 @@ function createSession(sid, saved = {}) {
   wrap.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
   wrap.addEventListener('drop', (e) => {
     e.preventDefault();
+    if (window.grid.web) { uploadInto(sid, (e.dataTransfer && e.dataTransfer.files) || []); return; }
     const paths = [...((e.dataTransfer && e.dataTransfer.files) || [])]
       .map((f) => window.grid.pathForFile(f)).filter(Boolean);
     if (!paths.length) return;
@@ -191,6 +207,21 @@ function createSession(sid, saved = {}) {
   return rec;
 }
 
+// Browser mode: the file is on the user's computer and the agent is on the server, so send it over
+// and type the path it landed at.
+async function uploadInto(sid, files) {
+  const rec = terms.get(sid);
+  if (!rec || !files.length) return;
+  try {
+    const paths = [];
+    for (const f of [...files]) paths.push(await window.grid.upload(f));
+    window.grid.sendInput(sid, paths.map(quotePath).join(' ') + ' ');
+    rec.term.focus(); clearGlow(sid); markReal(sid);
+  } catch (err) {
+    rec.term.write(`\r\n\x1b[31m── upload failed: ${err.message} ──\x1b[0m\r\n`);
+  }
+}
+
 function createPane(i) {
   const el = document.createElement('div');
   el.className = 'cell';
@@ -199,18 +230,21 @@ function createPane(i) {
     `<div class="cell-header">` +
       `<span class="cell-mark">${CELL_MARK}</span>` +
       `<div class="tabs"></div>` +
+      `<button class="cell-agent" title="Agent"></button>` +
       `<button class="cell-acct" title="Claude account"></button>` +
       `<span class="cell-perf"></span>` +
       `<button class="cell-btn code" title="Open folder in VS Code">&lt;/&gt;</button>` +
       `<button class="cell-btn reload" title="Restart this session (resumes the conversation — picks up new MCP servers)">⟳</button>` +
       `<button class="cell-btn close" title="Close this session">✕</button>` +
     `</div>` +
-    `<div class="pane-body"><div class="pane-empty"><button class="pane-new">＋ New session</button></div></div>`;
+    `<div class="pane-body"><div class="pane-empty"><button class="pane-new">＋ New session</button><button class="pane-pick">Choose agent…</button></div></div>`;
   gridEl.appendChild(el);
   const pane = {
     el, tabsEl: el.querySelector('.tabs'), bodyEl: el.querySelector('.pane-body'),
     perfEl: el.querySelector('.cell-perf'), emptyEl: el.querySelector('.pane-empty'), tabs: [], active: null,
   };
+  el.querySelector('.cell-agent').addEventListener('click', (e) => { e.stopPropagation(); openAgentMenu(e.currentTarget, pane, (id) => switchAgent(pane, id)); });
+  el.querySelector('.pane-pick').addEventListener('click', (e) => { e.stopPropagation(); openAgentMenu(e.currentTarget, null, (id) => newSessionInPane(pane, id)); });
   el.querySelector('.cell-acct').addEventListener('click', (e) => { e.stopPropagation(); openProfileMenu(pane, e.currentTarget); });
   el.querySelector('.cell-btn.code').addEventListener('click', () => { if (pane.active) window.grid.openInVsCode(pane.active); });
   el.querySelector('.cell-btn.reload').addEventListener('click', () => { if (pane.active) reloadSession(pane.active); });
@@ -274,12 +308,13 @@ function setActive(pane, sid) {
   savePanes();
   scheduleSidebar();
   refreshPaneProfile(pane);
+  paintAgent(pane);
 }
 
 function setPaneEmpty(pane, show) { if (pane.emptyEl) pane.emptyEl.classList.toggle('show', show); }
-function newSessionInPane(pane) {
+function newSessionInPane(pane, agent) {
   const sid = String(seq++);
-  createSession(sid, {});
+  createSession(sid, { agent });
   setPaneEmpty(pane, false);
   addTab(pane, sid, { activate: true });
 }
@@ -294,7 +329,7 @@ function addTab(pane, sid, { activate = false } = {}) {
     rec.term.open(rec.termEl);
     rec.fit.fit();
     rec.opened = true;
-    window.grid.cellReady(sid, rec.term.cols, rec.term.rows);
+    window.grid.cellReady(sid, rec.term.cols, rec.term.rows, rec.agent);
     if (rec.pendingGlow) { setGlow(sid, rec.pendingGlow, { persist: false }); rec.pendingGlow = null; }
   }
   if (activate || pane.active == null) setActive(pane, sid);
@@ -328,6 +363,7 @@ function closeTab(pane, sid) {
       setPaneEmpty(pane, true);
       renderTabs(pane);
       updatePaneGlow(pane);
+      paintAgent(pane);
     }
   } else { renderTabs(pane); }
   savePanes();
@@ -354,6 +390,82 @@ function startRename(nameEl, sid) {
     scheduleSidebar();
   };
 }
+
+// ---- agents: which CLI / model a cell runs ---------------------------------
+let agentList = [];
+async function loadAgents() { try { agentList = (await window.grid.listAgents()) || []; } catch (_) { agentList = []; } return agentList; }
+const agentById = (id) => agentList.find((a) => a.id === id) || null;
+const isClaudeAgent = (id) => { const a = agentById(id); return !a || a.family === 'claude'; };
+
+function paintAgent(pane) {
+  const el = pane.el.querySelector('.cell-agent');
+  const rec = pane.active && terms.get(pane.active);
+  el.style.display = rec ? '' : 'none';
+  if (!rec) return;
+  const a = agentById(rec.agent);
+  el.textContent = a ? a.label : 'Default';
+  el.style.setProperty('--agent', a ? a.color : 'var(--text-3)');
+  el.title = (a ? `Runs: ${a.command || 'your shell'}` : `Runs the default launch command: ${(settings.launch && settings.launch.command) || 'claude'}`) + '\nClick to run a different agent or model.';
+}
+async function openAgentMenu(anchorEl, pane, onPick) {
+  closeProfileMenu();
+  const r = anchorEl.getBoundingClientRect();
+  if (!agentList.length) await loadAgents();
+  const cur = pane && pane.active ? (terms.get(pane.active) || {}).agent : null;
+  const menu = document.createElement('div');
+  menu.className = 'menu open acct-menu agent-menu';
+  const row = (a) => `<div class="menu-item acct-row${a.id === cur ? ' current' : ''}${a.installed ? '' : ' missing'}" data-agent="${escapeHtml(a.id)}">` +
+    `<span class="acct-dot" style="background:${escapeHtml(a.color)}"></span>` +
+    `<span class="acct-body"><span class="acct-label">${escapeHtml(a.label)}</span>` +
+    `<span class="acct-email">${escapeHtml(a.command || 'plain terminal')}${a.installed ? '' : ' · not installed'}</span></span></div>`;
+  menu.innerHTML = `<div class="group-label">${pane ? 'Run this cell as' : 'Start a session with'}</div>` + agentList.map(row).join('');
+  document.body.appendChild(menu);
+  menu.style.position = 'fixed';
+  menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - 262))}px`;
+  menu.style.top = `${Math.max(8, Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8))}px`;
+  menu.addEventListener('click', (e) => e.stopPropagation());
+  menu.querySelectorAll('[data-agent]').forEach((el) => el.addEventListener('click', () => {
+    const a = agentById(el.dataset.agent);
+    if (!a || !a.installed) return;
+    closeProfileMenu();
+    if (a.id !== cur) onPick(a.id);
+  }));
+  acctMenu = menu;
+  loadAgents(); // refresh for next time, so a CLI installed meanwhile shows up
+}
+async function switchAgent(pane, id) {
+  const sid = pane.active; const rec = terms.get(sid); if (!rec) return;
+  const keeps = isClaudeAgent(rec.agent) && isClaudeAgent(id);
+  if (rec.real && !keeps && !window.confirm(`Start ${agentById(id).label} here? This ends the session in this cell.` +
+    (isClaudeAgent(rec.agent) ? ' You can bring the Claude conversation back from Settings, Import sessions.' : ''))) return;
+  rec.agent = id;
+  if (!keeps) { rec.real = false; rec.topic = null; rec.topicFetched = false; }
+  setRunning(sid, false); clearGlow(sid);
+  rec.term.reset();
+  paintAgent(pane);
+  await window.grid.setCellAgent(sid, id, rec.term.cols, rec.term.rows);
+  refreshPaneProfile(pane);
+  scheduleSidebar();
+}
+function bellRang(sid) {
+  const rec = terms.get(sid);
+  if (!rec || isClaudeAgent(rec.agent) || rec.agent === 'shell' || !settings.glowEnabled) return;
+  markReal(sid); setGlow(sid, 'idle'); playSound('done');
+}
+
+// ---- resource limits (Linux) -----------------------------------------------
+const gb = (n) => (n / 1073741824).toFixed(1);
+function paintLimits(lim) {
+  const el = document.getElementById('pool-status');
+  const p = lim && lim.enabled && lim.pool;
+  el.style.display = lim && lim.enabled ? '' : 'none';
+  if (!lim || !lim.enabled) return;
+  el.textContent = p ? `▣ ${gb(p.used)}${p.max ? ` / ${gb(p.max)}` : ''} GB${p.oomKills ? ` · ${p.oomKills} killed` : ''}` : '▣ limits on';
+  el.classList.toggle('hot', !!(p && p.max && p.used / p.max > 0.85));
+  el.title = `Memory used by all cells (${lim.slice}). Each cell is capped at ${lim.cellMem}.` +
+    (p && p.oomKills ? `\n${p.oomKills} process(es) were stopped for going over a cap.` : '');
+}
+window.grid.onLimits(paintLimits);
 
 // ---- Claude profiles (multi-account) ---------------------------------------
 // Each profile is one CLAUDE_CONFIG_DIR = one signed-in Claude account. A cell runs under exactly
@@ -614,6 +726,7 @@ window.grid.onSignal((sig) => {
       markReal(sid); clearGlow(sid); setRunning(sid, true);
       break;
     case 'start': clearGlow(sid); break;
+    case 'bell': bellRang(sid); break; // rang while no browser tab was attached
   }
 });
 
@@ -896,6 +1009,33 @@ function initSettingsUI() {
   $('set-perf').addEventListener('change', (e) => { settings.perfView = e.target.checked; persistSettings(); applyPerfClass(); });
   $('set-overflow').value = settings.overflowChoice || '';
   $('set-overflow').addEventListener('change', (e) => { settings.overflowChoice = e.target.value || null; persistSettings(); });
+  // Custom agents: one "Name = command" per line.
+  $('set-agents').value = (settings.agents || []).map((a) => `${a.label} = ${a.command}`).join('\n');
+  $('set-agents').addEventListener('change', async (e) => {
+    settings.agents = e.target.value.split('\n').map((l) => /^\s*([^=]+?)\s*=\s*(.+?)\s*$/.exec(l)).filter(Boolean)
+      .map((m) => ({ label: m[1], command: m[2] }));
+    persistSettings();
+    await loadAgents();
+    for (const p of panes) if (p) paintAgent(p);
+  });
+  // Limits apply to cells started from now on. Launch flags lock them.
+  window.grid.getLimits().then((lim) => {
+    const ids = { 'lim-total': 'totalMem', 'lim-cell': 'cellMem', 'lim-cpu': 'cpu' };
+    $('lim-enabled').checked = lim.enabled;
+    for (const [id, key] of Object.entries(ids)) $(id).value = lim[key] || '';
+    const off = !lim.supported || lim.locked;
+    for (const id of ['lim-enabled', ...Object.keys(ids)]) $(id).disabled = off;
+    $('lim-hint').textContent = !lim.supported ? 'Needs Linux with a systemd user session.'
+      : lim.locked ? 'Set by the options this server was started with.'
+      : 'A cell that goes over its cap is stopped; the rest of the machine is not affected. Applies to newly started cells.';
+    const save = () => {
+      settings.limits = { ...(settings.limits || {}), enabled: $('lim-enabled').checked };
+      for (const [id, key] of Object.entries(ids)) if ($(id).checkValidity()) settings.limits[key] = $(id).value.trim();
+      persistSettings();
+    };
+    for (const id of ['lim-enabled', ...Object.keys(ids)]) $(id).addEventListener('change', save);
+    if (lim.enabled) paintLimits(lim);
+  });
   $('set-port').value = settings.portOnSwitch || '';
   $('set-port').addEventListener('change', (e) => { settings.portOnSwitch = e.target.value || null; persistSettings(); });
 
@@ -1413,7 +1553,7 @@ function afterSettings() {
   updateLayoutBtn(L);
   updateLayoutMenuActive(L.key);
   // Profiles must be known before the grid builds, so cells get their account badge on first paint.
-  await loadProfiles();
+  await Promise.all([loadProfiles(), loadAgents()]);
   buildInitial(rows, cols);
   afterSettings();
   refreshAllPaneProfiles();

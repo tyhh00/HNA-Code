@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('grid', {
   platform: process.platform,
   // renderer -> main
-  cellReady: (cellId, cols, rows) => ipcRenderer.send('cell:ready', cellId, cols, rows),
+  cellReady: (cellId, cols, rows, agentId) => ipcRenderer.send('cell:ready', cellId, cols, rows, agentId),
   sendInput: (cellId, data) => ipcRenderer.send('pty:input', cellId, data),
   resize: (cellId, cols, rows) => ipcRenderer.send('pty:resize', cellId, cols, rows),
   disposeCell: (cellId) => ipcRenderer.send('cell:dispose', cellId),
@@ -23,7 +23,14 @@ contextBridge.exposeInMainWorld('grid', {
   onExit: (cb) => ipcRenderer.on('pty:exit', (_e, cellId) => cb(cellId)),
   onSignal: (cb) => ipcRenderer.on('signal', (_e, payload) => cb(payload)),
   onLaunched: (cb) => ipcRenderer.on('cell:launched', (_e, cellId, info) => cb(cellId, info)),
+  onLimits: (cb) => ipcRenderer.on('limits', (_e, data) => cb(data)),
   onPerf: (cb) => ipcRenderer.on('perf', (_e, data) => cb(data)),
+
+  // agents (which CLI / model a cell runs) + resource limits
+  listAgents: () => ipcRenderer.invoke('agents:list'),
+  cellAgent: (cellId) => ipcRenderer.invoke('cell:agent', cellId),
+  setCellAgent: (cellId, agentId, cols, rows) => ipcRenderer.invoke('cell:setAgent', cellId, agentId, cols, rows),
+  getLimits: () => ipcRenderer.invoke('limits:get'),
 
   // hooks (explicit user action only)
   installHooks: () => ipcRenderer.invoke('hooks:install'),

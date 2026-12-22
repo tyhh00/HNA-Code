@@ -286,6 +286,34 @@
     .cell-acct.drift { border-color: var(--idle); color: var(--idle); }
     .cell.has-acct { border-color: color-mix(in srgb, var(--cell-accent) 45%, var(--border-subtle)); }
     .cell.has-acct .cell-header { box-shadow: inset 2px 0 0 var(--cell-accent); }
+    .cell-agent {
+      flex: 0 1 auto; min-width: 0; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      background: transparent; border: 1px solid var(--border-subtle); border-radius: 20px; color: var(--text-2);
+      font: inherit; font-size: 10.5px; padding: 1px 8px; cursor: pointer;
+    }
+    .cell-agent::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; background: var(--agent); }
+    .cell-agent:hover { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+    .agent-menu { max-height: calc(100vh - 16px); overflow-y: auto; }
+    .agent-menu .missing { opacity: .5; cursor: default; }
+    .pane-pick { background: none; border: none; color: var(--text-2); font: inherit; cursor: pointer; text-decoration: underline; }
+    .pane-pick:hover { color: var(--text); }
+    #pool-status { font-size: 12px; color: var(--text-2); font-family: var(--font-mono); white-space: nowrap; }
+    #pool-status.hot { color: var(--danger); }
+    #set-agents { width: 100%; min-height: 64px; resize: vertical; background: var(--inset); color: var(--text); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: 7px 9px; font-family: var(--font-mono); font-size: 12px; }
+    .lim-input { width: 78px; }
+    .lim-input:invalid { border-color: var(--danger) !important; }
+
+    /* ===== Browser mode (hna-code-server) ================================ */
+    body.web .cell-btn.code { display: none; } /* would open VS Code on the server, where nobody sees it */
+    .web-overlay { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.55); }
+    .web-path { width: 100%; margin: 4px 0 10px; background: var(--inset); color: var(--text); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: 8px 10px; font-family: var(--font-mono); font-size: 12.5px; }
+    .web-list { height: 44vh; }
+    .web-row { display: flex; gap: 9px; width: 100%; padding: 6px 9px; background: none; border: none; border-radius: var(--radius-sm);
+      color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+    .web-row:hover, .web-row:focus-visible { background: var(--surface-2); }
+
     .acct-menu { min-width: 250px; }
     .acct-row { align-items: center; }
     .acct-dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
@@ -441,6 +469,7 @@
       <div id="folder-menu" class="menu"></div>
     </div>
     <span class="status" id="status"></span>
+    <span id="pool-status" style="display:none"></span>
     <span id="perf-total" title="This window: total CPU / RAM of its sessions"></span>
     <div id="tools-picker" class="picker">
       <button id="tools-btn" class="picker-btn" title="Tools">🧰 <span>Tools</span> <span class="caret">▾</span></button>
@@ -603,6 +632,35 @@
           <div class="hint">what runs in each cell (e.g. claude)</div>
         </div>
         <input type="text" id="set-launch" placeholder="claude" />
+      </div>
+
+      <div class="row">
+        <div class="grow">
+          <label class="main" for="set-agents">Your own agents</label>
+          <div class="hint">One per line, <code>Name = command</code>. They appear in each cell's agent menu next to the built-in ones.</div>
+          <textarea id="set-agents" spellcheck="false" placeholder="Codex high = codex -c model_reasoning_effort=high&#10;Local Qwen = opencode --model ollama/qwen3-coder"></textarea>
+        </div>
+      </div>
+
+      <div class="section-title">Resource limits</div>
+      <div class="row">
+        <div class="grow">
+          <label class="main" for="lim-enabled">Contain every cell</label>
+          <div class="hint" id="lim-hint"></div>
+        </div>
+        <input type="checkbox" id="lim-enabled" />
+      </div>
+      <div class="row">
+        <div class="grow"><label class="main" for="lim-cell">Memory per cell</label></div>
+        <input type="text" class="lim-input" id="lim-cell" placeholder="3G" pattern="\d+(\.\d+)?[KMGT]" required />
+      </div>
+      <div class="row">
+        <div class="grow"><label class="main" for="lim-total">Memory for all cells</label><div class="hint">empty = no total cap</div></div>
+        <input type="text" class="lim-input" id="lim-total" placeholder="12G" pattern="\d+(\.\d+)?[KMGT]" />
+      </div>
+      <div class="row">
+        <div class="grow"><label class="main" for="lim-cpu">CPU for all cells</label><div class="hint">100% is one core; empty = no cap</div></div>
+        <input type="text" class="lim-input" id="lim-cpu" placeholder="800%" pattern="\d+%" />
       </div>
 
       <div class="section-title">Import sessions</div>

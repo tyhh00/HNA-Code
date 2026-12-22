@@ -107,6 +107,8 @@ npm install
 npm start
 ```
 
+On a Linux server with no display, run `npm run serve` and use it from your browser over SSH: see [`docs/HEADLESS.md`](docs/HEADLESS.md).
+
 Works on any platform (Apple Silicon or Intel Mac, Windows, Linux) with no OS warnings, since you're building it yourself. Glow and resume work out of the box: the app installs its Claude Code hooks on startup and learns each session id as it starts.
 
 ## Features
@@ -118,6 +120,9 @@ Works on any platform (Apple Silicon or Intel Mac, Windows, Linux) with no OS wa
 - **Broadcast to every agent at once.** Type once, send to every cell (`Ctrl+Shift+B`) — kick off the same task everywhere, or answer a prompt like "trust this folder?" across the whole board in one keystroke.
 - **Multiple Claude subscriptions.** Auto-detects your `CLAUDE_CONFIG_DIR` profiles (work + personal), badges each cell with the account it runs as, and ports a live session to another subscription on click — your escape hatch when one hits its usage limit. Add or hide directories and set per-account colours in Settings.
 - **Zero-friction setup.** Launch on a folder that already has Claude sessions and HNA-Code offers to import them — all, a selection, or only ones after a date — opening them one at a time with an overflow prompt when they don't all fit.
+- **Any agent, any model, per cell.** Each cell's menu runs Claude Code (or a specific Claude model), Codex, Gemini, OpenCode, Aider, a plain shell, or any command you add in Settings. Changing Claude model keeps the conversation. Glow and resume are built on Claude Code's hooks; other agents glow when they ring the terminal bell and start fresh after a restart.
+- **Headless Linux server.** The same board in your browser, for a box you reach over SSH. Close the tab and the agents keep working. [How to](docs/HEADLESS.md).
+- **Resource limits (Linux).** Cap memory per cell, and memory and CPU for the whole board, enforced by the kernel, so a runaway agent can't take the machine down.
 - **Needs-you-first sidebar.** A live list of your real sessions, whatever needs you pinned on top, click to jump.
 - **Performance view.** Toggle per-cell and per-window CPU / RAM to see which sessions are heavy.
 - **Themes, editable names, recent folders, open-in-VS-Code.**
@@ -164,6 +169,8 @@ Every feature is verified by driving the real app with Playwright (screenshots p
 | `test/sidebar.mjs` · `test/home.mjs` | needs-you-first sidebar; first-run home page and recents |
 | `test/import.mjs` · `test/import-manual.mjs` | one-click import and the cross-folder Settings importer |
 | `test/accounts.mjs` | multi-account: discovery, switch, source-of-truth/dedupe, empty-cell handling |
+| `test/server.mjs` | headless server in a real browser: sign-in, reattach, takeover, agents, uploads, restart (`npm run test:server`) |
+| `test/server-limits.mjs` | a runaway process is killed at its cell's cap; the cell, its neighbours and the server carry on |
 | `test/overflow.mjs` | staggered bulk resume and the overflow prompt |
 
 ## Building and releasing
